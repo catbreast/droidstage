@@ -1358,9 +1358,11 @@ async fn exec_tool(state: &Arc<State>, cmd: &Command) -> Response {
         }
         "lock.sleep" => {
             // KEYCODE_SLEEP (223) is idempotent — unlike POWER (26) it
-            // never wakes an already-sleeping device. Ends any curtain
-            // session: the device relocks, the curtain is moot.
+            // never wakes an already-sleeping device. Hide the curtain
+            // first: sleeping alone leaves the overlay up, so the owner
+            // wakes to a black screen and must dismiss it by hand.
             *state.curtain_deadline_ms.lock().unwrap() = None;
+            let _ = forward_to_app(state, &app_cmd("curtain.hide", serde_json::json!({}))).await;
             match run_argv(&host_sh_argv("input keyevent 223"), 10).await {
                 Ok(_) => mk(Status::Ok, Some(serde_json::json!({"slept": true, "via": "commd"})), None, false),
                 Err(e) => mk(Status::Error, None, Some(e), false),

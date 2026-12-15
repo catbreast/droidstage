@@ -1,6 +1,6 @@
 [package]
 name = "commd"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 description = "droidstage communications daemon: sole network endpoint on the phone (relay WS + tailnet listener), TTL + idempotency ledger, per-tool concurrency slots. Runs as root inside the phone's Debian container."
 
