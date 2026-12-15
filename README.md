@@ -1,5 +1,7 @@
 # droidstage
 
+[中文 README](README.zh-CN.md)
+
 **Turn a rooted Android phone into a remotely operable Linux box — with a real
 Debian container, a root daemon that survives OEM app-freezing, and a thin
 Android shell app for accessibility, notifications and virtual displays.**
@@ -8,6 +10,9 @@ Android shell app for accessibility, notifications and virtual displays.**
 > ColorOS, KernelSU). It works there; other devices/ROMs are untested.
 > Root is required. There is no non-root mode — see
 > [docs/compatibility.md](docs/compatibility.md).
+>
+> The shell app is a **62 KB APK with zero dependencies** (pure Java,
+> no Gradle); commd is a single static-ish Rust binary (~3 MB stripped).
 
 ## Why
 
@@ -22,6 +27,14 @@ is the opposite trade: **real root, real chroot, no desktop** — a Debian 13
 arm64 container plus the smallest Android app that can bridge the gaps a
 container cannot cross (accessibility, notification listener, virtual
 display, unlock PIN entry).
+
+|  | real root | real Linux userland | screen element tree | virtual display | survives OEM freezing |
+|---|---|---|---|---|---|
+| **droidstage** | yes | Debian chroot | yes (accessibility) | yes | yes (guard + thawkeeper) |
+| Termux + proot | no (fake root) | yes | no | no | no |
+| Shizuku | no (shell uid) | no | no | no | partial |
+| Linux Deploy / Droidspaces | yes | chroot/container | no | no | no |
+| Rungic | yes | desktop-oriented | no | desktop | partial |
 
 ## Architecture
 
@@ -68,7 +81,9 @@ cp container/enter.sh /data/local/droidstage/
 chmod 755 /data/local/droidstage/enter.sh
 /data/local/droidstage/enter.sh cat /etc/os-release
 
-# 2. commd (build anywhere with Rust + aarch64 target)
+# 2. commd — or skip building: grab commd-*-aarch64 + the APK from
+#    the Releases page and use those directly.
+#    (build anywhere with Rust + aarch64 target)
 cargo build --release --manifest-path commd/Cargo.toml \
   --target aarch64-unknown-linux-gnu
 # copy binary + a config based on commd/config.example.json (chmod 600)
@@ -82,7 +97,7 @@ adb install -r app/droidstage.apk
 
 # 4. Boot persistence (KernelSU/Magisk service.d)
 cp container/service.d/*.sh /data/adb/service.d/
-cp container/thawkeeper.sh /data/local/
+cp container/thawkeeper.sh /data/local/droidstage-thawkeeper.sh
 chmod 755 /data/adb/service.d/*.sh /data/local/droidstage-thawkeeper.sh
 ```
 

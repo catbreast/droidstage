@@ -20,7 +20,7 @@ PIDFILE=/data/local/tmp/droidstage-guard.pid
 if [ -f "$PIDFILE" ]; then
   OLD=$(cat "$PIDFILE" 2>/dev/null)
   if [ -n "$OLD" ] && [ -r "/proc/$OLD/cmdline" ] &&
-     tr '\0' ' ' < "/proc/$OLD/cmdline" 2>/dev/null | grep -q "droidstage-guard"; then
+     tr '\0' ' ' < "/proc/$OLD/cmdline" 2>/dev/null | grep -qE "commd-guard|droidstage-guard"; then
     exit 0
   fi
 fi
