@@ -916,7 +916,7 @@ async fn exec_tool(state: &Arc<State>, cmd: &Command) -> Response {
                             "rebindDisabled": kv.get("REBIND_DISABLED").map(|v| v == "true").unwrap_or(false),
                         },
                         "tool_counts": counts,
-                        "commd_version": "0.3.2",
+                        "commd_version": env!("CARGO_PKG_VERSION"),
                     })), None, false)
                 }
                 Err(e) => mk(Status::Error, None, Some(e), false),
