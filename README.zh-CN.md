@@ -87,10 +87,7 @@ Agent 无人值守解锁干活时，物理屏不该把桌面裸露着。`lock.un
    `tailscaled` 活着，guard 会保它。
 
 commd 的可选 relay 路径是给 agent 完全进不了 tailnet 的场景
-留的。反方向的需求——SSH 进助理的 VM、或在 VM 上开 API
-端点——是 [dahjah/muse-vm-hacks](https://github.com/dahjah/muse-vm-hacks)
-那类项目做的事（给 VM 装完整 `tailscaled`）；droidstage
-故意不需要它。
+留的。
 
 ## 安全
 

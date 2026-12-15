@@ -204,12 +204,7 @@ phone**, never the other way:
    way.
 
 The optional relay path in commd exists for setups where the agent
-cannot join a tailnet at all. If you want the reverse direction —
-SSH *into* the assistant's VM, or an API endpoint on it — that is
-what projects like
-[dahjah/muse-vm-hacks](https://github.com/dahjah/muse-vm-hacks)
-add (full `tailscaled` in the VM); droidstage deliberately does
-not need it.
+cannot join a tailnet at all.
 
 ## Security
 
