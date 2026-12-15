@@ -1,0 +1,36 @@
+# droidstage zero-VPS Cloudflare Worker (WSS Relay + MCP Streamable HTTP)
+#
+# 快速部署：
+#   1. npx wrangler deploy
+#   2. 设置两个强随机密钥（至少 32 字节，例如 `openssl rand -hex 32`）：
+#        npx wrangler secret put DEVICE_TOKEN   # 填入手机 commd 配置的 token
+#        npx wrangler secret put MCP_TOKEN      # 填入 Gemini Custom MCP 的 Bearer Token
+#   3. 手机端 commd 配置示例（config.json）：
+#        {
+#          "base": "https://<your-worker>.<your-subdomain>.workers.dev",
+#          "device": "my-phone",
+#          "token": "<与 DEVICE_TOKEN 相同>"
+#        }
+#   4. Gemini Custom MCP 配置：
+#        URL: https://<your-worker>.<your-subdomain>.workers.dev/mcp
+#        Header: Authorization: Bearer <与 MCP_TOKEN 相同>
+
+name = "droidstage-relay"
+main = "worker.js"
+compatibility_date = "2025-03-01"
+
+[durable_objects]
+bindings = [
+  { name = "DEVICE_RELAY", class_name = "DeviceRelay" }
+]
+
+# Cloudflare Workers 免费套餐要求使用 SQLite-backed Durable Objects (new_sqlite_classes)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DeviceRelay"]
+
+[vars]
+# 未传 device 参数时的默认设备名（与手机 commd 配置里的 device 一致）
+DEFAULT_DEVICE = "default"
+# 是否允许高危工具（shell / linux.exec / files.write / files.delete）；"0" 拒绝，"1" 放行
+ALLOW_DANGEROUS = "0"

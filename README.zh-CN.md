@@ -89,6 +89,12 @@ Agent 无人值守解锁干活时，物理屏不该把桌面裸露着。`lock.un
 commd 的可选 relay 路径是给 agent 完全进不了 tailnet 的场景
 留的。
 
+这种场景——助理的沙盒进不了 tailnet（如网页版 Gemini）且
+没有 VPS——有现成模板：[`deploy/cf-worker/`](deploy/cf-worker/)
+是零成本 Cloudflare Worker，接受手机的出站 relay WebSocket，
+并以 MCP 服务器形式暴露给助理（`phone_call` /
+`phone_status`），高危工具默认拒绝。
+
 ## 安全
 
 这是 root 级远程控制栈，token 按 SSH 密钥保管。commd 拒绝占位/短 token

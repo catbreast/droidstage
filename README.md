@@ -206,6 +206,14 @@ phone**, never the other way:
 The optional relay path in commd exists for setups where the agent
 cannot join a tailnet at all.
 
+That case — an assistant whose sandbox cannot join a tailnet
+(e.g. Gemini on the web) and no VPS — has a ready-made template:
+[`deploy/cf-worker/`](deploy/cf-worker/) is a zero-cost
+Cloudflare Worker that accepts the phone's outbound relay
+WebSocket and exposes it to the assistant as an MCP server
+(`phone_call` / `phone_status`), dangerous tools denied by
+default.
+
 ## Security
 
 This is a root remote-control stack. Treat the tokens like SSH keys:
