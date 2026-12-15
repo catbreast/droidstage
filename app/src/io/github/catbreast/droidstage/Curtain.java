@@ -1,8 +1,12 @@
 package io.github.catbreast.droidstage;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -17,50 +21,132 @@ import android.widget.TextView;
 
 import org.json.JSONObject;
 
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 纯黑遮罩（0.10.7，Blackout Curtain）：全屏悬浮层，纯黑 #000000，
- * 只在无人值守操作时由流程显式拉起（curtain.show），平时不出现。
- * 不伪装成系统锁屏，不画密码盘，不收任何密码：别人拿起手机只看到
- * 黑屏，点哪里都没反应（本层吞掉全部触摸），按 Home/多任务也仍被
- * 本层罩住。退出只认三种方式：主人按约定的四角点按顺序（左上→
- * 右上→左下→右下，5 秒内点完）、远程撤掉（curtain.hide）、
- * 或 TTL 到时自动撤掉（防手势失灵把自己锁在外面）。虚拟屏的活在
- * 另一块显示器上不受影响；浏览器在物理屏本层之后，JS 驱动照常跑。
- * 状态栏仍在悬浮层之上，通知栏能拉下来（已知限度；点通知打开的
- * 应用仍在本层之下）。进程死掉或重启都会清掉本层。本层自带
- * FLAG_KEEP_SCREEN_ON：只要罩子在，屏幕不灭、不重新上锁（否则
- * 锁屏一上，本层就被藏到锁屏之后，触摸也够不着它）。FLAG_LAYOUT_NO_LIMITS
- * 让本层盖满整块屏（含状态栏那 160px）：状态栏本身是透明的，底下
- * 是 MainActivity 的白底时会显白，底下是本层黑底时才显黑。
- *
- * 实现要点：WindowManager 操作必须在主线程做，工具调用线程用
- * CountDownLatch 等主线程执行完再回结果。悬浮层用 FLAG_NOT_FOCUSABLE，
- * 不抢自动化所需的窗口焦点。
+ * 纯黑遮罩（Blackout Curtain）：全屏悬浮层，纯黑 #000000，低亮度，
+ * 无人值守解锁或显式调用 curtain.show 时拉起。吞掉物理屏全部触摸，
+ * 退出方式：自定义四角点按序列、主人熄屏后指纹/面容解锁（ACTION_USER_PRESENT）、
+ * 远程 curtain.hide、或 TTL 到期自动撤除。
  */
 public class Curtain {
 
+    public static final String KEY_SEQUENCE = "curtain_sequence";
+    public static final int[] DEFAULT_SEQUENCE = {0, 1, 2, 3};
+    public static final int MIN_SEQ_LEN = 3;
+    public static final int MAX_SEQ_LEN = 8;
+
     private static final int CORNER_DP = 140;
     private static final long TAP_WINDOW_MS = 5000L;
-    private static final long DEFAULT_TTL_MIN = 360L;
-    // 四角点按顺序：0=左上 1=右上 2=左下 3=右下
-    private static final int[] SEQUENCE = {0, 1, 2, 3};
+    private static final long DEFAULT_TTL_MIN = 20L;
+    private static final int MAX_FAIL_ROUNDS = 8;
+    private static final long COOLDOWN_MS = 10_000L;
 
     private static View overlay;
     private static WindowManager wm;
     private static Handler mainHandler;
+    private static Context registeredCtx;
+    private static BroadcastReceiver userPresentReceiver;
+    private static int[] activeSequence = DEFAULT_SEQUENCE.clone();
     private static long shownSince;
     private static long expiresAt;
     private static int seqIndex;
     private static long lastTapAt;
+    private static int failRounds;
+    private static long cooldownUntil;
+    private static volatile boolean dismissedByUser;
 
     private static final Runnable expireRunnable = new Runnable() {
         @Override public void run() {
-            hideNow();
+            hideNow(false);
         }
     };
+
+    /** 读取已保存的解锁点击序列；缺失或非法时回退默认 {0,1,2,3}。 */
+    public static int[] getSequence(Context ctx) {
+        if (ctx == null) return DEFAULT_SEQUENCE.clone();
+        SharedPreferences sp = ctx.getApplicationContext()
+                .getSharedPreferences(LocalBridge.PREFS, Context.MODE_PRIVATE);
+        String raw = sp.getString(KEY_SEQUENCE, null);
+        int[] parsed = parseSequence(raw);
+        return parsed != null ? parsed : DEFAULT_SEQUENCE.clone();
+    }
+
+    /** 校验并保存自定义序列（3~8 步，每步 0~3）。 */
+    public static void setSequence(Context ctx, int[] seq) {
+        if (seq == null || seq.length < MIN_SEQ_LEN || seq.length > MAX_SEQ_LEN) {
+            throw new IllegalArgumentException("sequence length must be 3..8");
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < seq.length; i++) {
+            if (seq[i] < 0 || seq[i] > 3) {
+                throw new IllegalArgumentException("corner must be 0..3");
+            }
+            if (i > 0) sb.append(',');
+            sb.append(seq[i]);
+        }
+        SharedPreferences sp = ctx.getApplicationContext()
+                .getSharedPreferences(LocalBridge.PREFS, Context.MODE_PRIVATE);
+        sp.edit().putString(KEY_SEQUENCE, sb.toString()).apply();
+        activeSequence = seq.clone();
+        seqIndex = 0;
+        failRounds = 0;
+        cooldownUntil = 0;
+    }
+
+    /** 恢复默认序列 {0,1,2,3}。 */
+    public static void resetSequence(Context ctx) {
+        SharedPreferences sp = ctx.getApplicationContext()
+                .getSharedPreferences(LocalBridge.PREFS, Context.MODE_PRIVATE);
+        sp.edit().remove(KEY_SEQUENCE).apply();
+        activeSequence = DEFAULT_SEQUENCE.clone();
+        seqIndex = 0;
+        failRounds = 0;
+        cooldownUntil = 0;
+    }
+
+    public static boolean isDefaultSequence(Context ctx) {
+        return Arrays.equals(getSequence(ctx), DEFAULT_SEQUENCE);
+    }
+
+    public static String cornerName(int c) {
+        switch (c) {
+            case 0: return "左上";
+            case 1: return "右上";
+            case 2: return "左下";
+            case 3: return "右下";
+            default: return "?";
+        }
+    }
+
+    public static String formatSequence(int[] seq) {
+        if (seq == null || seq.length == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < seq.length; i++) {
+            if (i > 0) sb.append("→");
+            sb.append(cornerName(seq[i]));
+        }
+        return sb.toString();
+    }
+
+    private static int[] parseSequence(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        String[] parts = raw.trim().split(",");
+        if (parts.length < MIN_SEQ_LEN || parts.length > MAX_SEQ_LEN) return null;
+        int[] out = new int[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            try {
+                int v = Integer.parseInt(parts[i].trim());
+                if (v < 0 || v > 3) return null;
+                out[i] = v;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return out;
+    }
 
     private static int dp(Context ctx, int v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
@@ -83,29 +169,101 @@ public class Curtain {
         return -1;
     }
 
+    private static void recordFail(long now) {
+        failRounds++;
+        if (failRounds >= MAX_FAIL_ROUNDS) {
+            cooldownUntil = now + COOLDOWN_MS;
+            failRounds = 0;
+            seqIndex = 0;
+        }
+    }
+
     private static void onTap(Context ctx, float x, float y) {
+        long now = System.currentTimeMillis();
+        if (now < cooldownUntil) {
+            return; // 静默冷却期内忽略所有点按，零反馈
+        }
         int corner = cornerOf(ctx, x, y);
         if (corner < 0) {
-            seqIndex = 0;
+            if (seqIndex > 0) {
+                seqIndex = 0;
+                recordFail(now);
+            }
             return;
         }
-        long now = System.currentTimeMillis();
-        if (seqIndex > 0 && now - lastTapAt > TAP_WINDOW_MS) seqIndex = 0;
-        lastTapAt = now;
-        if (corner == SEQUENCE[seqIndex]) {
-            seqIndex++;
-            if (seqIndex >= SEQUENCE.length) hideNow();
-        } else if (corner == SEQUENCE[0]) {
-            seqIndex = 1;
-        } else {
+        if (seqIndex > 0 && now - lastTapAt > TAP_WINDOW_MS) {
             seqIndex = 0;
         }
+        lastTapAt = now;
+        int[] seq = activeSequence;
+        if (corner == seq[seqIndex]) {
+            seqIndex++;
+            if (seqIndex >= seq.length) {
+                failRounds = 0;
+                cooldownUntil = 0;
+                hideNow(true);
+            }
+        } else {
+            recordFail(now);
+            if (now >= cooldownUntil && corner == seq[0]) {
+                seqIndex = 1;
+            } else {
+                seqIndex = 0;
+            }
+        }
+    }
+
+    private static void registerUserPresent(Context appCtx) {
+        unregisterUserPresent();
+        userPresentReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent != null && Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                    if (overlay != null) {
+                        hideNow(true);
+                    }
+                }
+            }
+        };
+        registeredCtx = appCtx;
+        IntentFilter filter = new IntentFilter(Intent.ACTION_USER_PRESENT);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                appCtx.registerReceiver(userPresentReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                appCtx.registerReceiver(userPresentReceiver, filter);
+            }
+        } catch (Exception ignored) {
+            userPresentReceiver = null;
+            registeredCtx = null;
+        }
+    }
+
+    private static void unregisterUserPresent() {
+        if (registeredCtx != null && userPresentReceiver != null) {
+            try {
+                registeredCtx.unregisterReceiver(userPresentReceiver);
+            } catch (Exception ignored) {
+            }
+        }
+        userPresentReceiver = null;
+        registeredCtx = null;
+    }
+
+    private static void scheduleExpiry(long ttlMin) {
+        long now = System.currentTimeMillis();
+        expiresAt = now + ttlMin * 60_000L;
+        if (mainHandler == null) {
+            mainHandler = new Handler(Looper.getMainLooper());
+        }
+        mainHandler.removeCallbacks(expireRunnable);
+        mainHandler.postDelayed(expireRunnable, ttlMin * 60_000L);
     }
 
     private static void buildOverlay(final Context ctx, long ttlMin, String text) {
         final Context appCtx = ctx.getApplicationContext();
         wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
         mainHandler = new Handler(Looper.getMainLooper());
+        activeSequence = getSequence(appCtx);
 
         FrameLayout root = new FrameLayout(appCtx);
         root.setBackgroundColor(Color.BLACK);
@@ -119,8 +277,7 @@ public class Curtain {
             }
         });
 
-        // 默认不放任何字：整块屏纯黑才像熄屏/锁屏。需要提示时调用方
-        // 传 text 参数才会显示一行暗灰色小字。
+        // 默认纯黑无字；调用方传 text 时才在底部显示暗灰小字。
         if (text != null && !text.isEmpty()) {
             TextView label = new TextView(appCtx);
             label.setText(text);
@@ -146,17 +303,24 @@ public class Curtain {
                         | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                 android.graphics.PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.screenBrightness = 0.01f;
         wm.addView(overlay, params);
 
         shownSince = System.currentTimeMillis();
-        expiresAt = shownSince + ttlMin * 60 * 1000;
+        dismissedByUser = false;
         seqIndex = 0;
         lastTapAt = 0;
-        mainHandler.removeCallbacks(expireRunnable);
-        mainHandler.postDelayed(expireRunnable, ttlMin * 60 * 1000);
+        failRounds = 0;
+        cooldownUntil = 0;
+        registerUserPresent(appCtx);
+        scheduleExpiry(ttlMin);
     }
 
-    private static void hideNow() {
+    private static void hideNow(boolean byUser) {
+        if (byUser) {
+            dismissedByUser = true;
+        }
+        unregisterUserPresent();
         try {
             if (mainHandler != null) mainHandler.removeCallbacks(expireRunnable);
         } catch (Exception ignored) {
@@ -168,10 +332,12 @@ public class Curtain {
         overlay = null;
         wm = null;
         seqIndex = 0;
+        failRounds = 0;
+        cooldownUntil = 0;
         CurtainActivity.finishInstance();
     }
 
-    /** 在主线程执行一段 UI 操作，工具线程等它做完（最多 5 秒）再回结果。 */
+    /** 在主线程执行 UI 操作，工具线程最多等 5 秒。 */
     private static boolean runOnMain(Runnable r) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             r.run();
@@ -207,7 +373,14 @@ public class Curtain {
                         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                         ctx.startActivity(i);
                     }
-                    if (overlay == null) buildOverlay(ctx, ttl, text);
+                    if (overlay == null) {
+                        buildOverlay(ctx, ttl, text);
+                    } else {
+                        // 重复 show：刷新过期时间与定时器，清零用户撤罩标记
+                        activeSequence = getSequence(ctx);
+                        dismissedByUser = false;
+                        scheduleExpiry(ttl);
+                    }
                     ok[0] = true;
                 } catch (Exception e) {
                     ok[0] = false;
@@ -224,7 +397,7 @@ public class Curtain {
     public static JSONObject hide(final Context ctx) throws Exception {
         runOnMain(new Runnable() {
             @Override public void run() {
-                hideNow();
+                hideNow(false);
             }
         });
         JSONObject o = new JSONObject();
@@ -238,6 +411,7 @@ public class Curtain {
         o.put("since", shownSince);
         o.put("expiresAt", expiresAt);
         o.put("seqProgress", seqIndex);
+        o.put("dismissedByUser", dismissedByUser);
         o.put("overlayPermitted", Settings.canDrawOverlays(ctx));
         return o;
     }

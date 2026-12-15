@@ -103,6 +103,10 @@ pub struct State {
     /// pending requests + recent outcomes, 10 min expiry.
     pending_approvals: Mutex<HashMap<String, PendingApproval>>,
     recent_approvals: Mutex<Vec<ApprovalRecord>>,
+    /// Blackout-curtain session started by lock.unlock: deadline (epoch ms)
+    /// at which commd relocks if the curtain is still up. None = no session
+    /// (owner dismissed it, curtain.hide was called, or never started).
+    curtain_deadline_ms: Mutex<Option<i64>>,
 }
 
 /// 0.3.2: cached vscreen frame for the chunked see protocol.
@@ -151,6 +155,7 @@ impl State {
             display_id: Mutex::new(None),
             pending_approvals: Mutex::new(HashMap::new()),
             recent_approvals: Mutex::new(Vec::new()),
+            curtain_deadline_ms: Mutex::new(None),
         }
     }
     fn semaphore(&self, group: &str) -> Arc<Semaphore> {
@@ -822,6 +827,45 @@ fi
 LC=$(dumpsys notification 2>/dev/null | grep -A20 'Live notification listeners' | grep -c 'NotifListener')
 echo "LISTENER_LIVE|$LC""##;
 
+/// Synthetic app command for commd-initiated curtain calls.
+fn app_cmd(tool: &str, args: serde_json::Value) -> Command {
+    Command {
+        id: format!("commd-{}-{}", tool.replace('.', "-"), now_ms()),
+        idemp_key: None, trace_id: None, tool: tool.into(), args,
+        issued_ms: now_ms(), deadline_ms: 0, stream: false,
+        concurrency_group: None, hop: Some("commd".into()),
+    }
+}
+
+/// Start (or refresh) a blackout-curtain session: raise the curtain in
+/// the app and arm the relock timer. When the deadline passes and the
+/// curtain is still up (owner did not dismiss it), hide it and sleep
+/// the device so the desktop is never left exposed after an AI unlock.
+async fn curtain_session_start(state: &Arc<State>, ttl_min: i64) -> bool {
+    let resp = forward_to_app(state, &app_cmd("curtain.show",
+        serde_json::json!({"ttlMinutes": ttl_min}))).await;
+    let shown = resp.result.as_ref()
+        .and_then(|r| r.get("shown")).and_then(|v| v.as_bool()).unwrap_or(false);
+    if !shown { return false; }
+    let deadline = now_ms() + ttl_min * 60_000;
+    *state.curtain_deadline_ms.lock().unwrap() = Some(deadline);
+    let st = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis((ttl_min * 60_000) as u64)).await;
+        let due = { let mut d = st.curtain_deadline_ms.lock().unwrap();
+            if *d == Some(deadline) { *d = None; true } else { false } };
+        if !due { return; }
+        let status = forward_to_app(&st, &app_cmd("curtain.status", serde_json::json!({}))).await;
+        let still = status.result.as_ref()
+            .and_then(|r| r.get("shown")).and_then(|v| v.as_bool()).unwrap_or(false);
+        if still {
+            let _ = forward_to_app(&st, &app_cmd("curtain.hide", serde_json::json!({}))).await;
+            let _ = run_argv(&host_sh_argv("input keyevent 223"), 10).await;
+        }
+    });
+    true
+}
+
 async fn exec_tool(state: &Arc<State>, cmd: &Command) -> Response {
     let start = now_ms();
     // 0.3.2: count every executed tool (ledger replays don't reach here).
@@ -1279,10 +1323,31 @@ async fn exec_tool(state: &Arc<State>, cmd: &Command) -> Response {
             // missing when the app is frozen/dead. Result shape mirrors
             // the app tool. Fixed 30s bound: the sequence has 5s of
             // fixed sleeps plus dumpsys/input overhead.
+            //
+            // Blackout curtain (secure by default): args.curtain is
+            // "auto" (default: raise the black curtain only when this
+            // call actually unlocked the device — never interrupt an
+            // owner who is already using the phone), "always", or
+            // "off" (owner watching/debugging). args.curtain_ttl_min
+            // defaults to 20; on expiry commd relocks (see
+            // curtain_session_start).
+            let curtain_mode = args.get("curtain").and_then(|v| v.as_str()).unwrap_or("auto");
+            let curtain_ttl = args.get("curtain_ttl_min").and_then(|v| v.as_i64())
+                .unwrap_or(20).clamp(1, 720);
             match run_argv(&host_sh_argv(UNLOCK_SCRIPT), 30).await {
                 Ok((_rc, out, _err)) => match unlock_outcome(&out) {
-                    UnlockOutcome::Already => mk(Status::Ok, Some(serde_json::json!({"unlocked": false, "already": true, "via": "commd"})), None, false),
-                    UnlockOutcome::Unlocked => mk(Status::Ok, Some(serde_json::json!({"unlocked": true, "via": "commd"})), None, false),
+                    UnlockOutcome::Already => {
+                        let curtain = if curtain_mode == "always" {
+                            curtain_session_start(state, curtain_ttl).await
+                        } else { false };
+                        mk(Status::Ok, Some(serde_json::json!({"unlocked": false, "already": true, "curtain": curtain, "via": "commd"})), None, false)
+                    }
+                    UnlockOutcome::Unlocked => {
+                        let curtain = if curtain_mode != "off" {
+                            curtain_session_start(state, curtain_ttl).await
+                        } else { false };
+                        mk(Status::Ok, Some(serde_json::json!({"unlocked": true, "curtain": curtain, "via": "commd"})), None, false)
+                    }
                     UnlockOutcome::StillLocked => mk(Status::Ok, Some(serde_json::json!({"unlocked": false, "via": "commd"})), None, false),
                     UnlockOutcome::NoPin => mk(Status::Error, None, Some("unlock_pin_not_set".into()), false),
                     UnlockOutcome::NoSize => mk(Status::Error, None, Some("no_screen_size".into()), false),
@@ -1290,6 +1355,21 @@ async fn exec_tool(state: &Arc<State>, cmd: &Command) -> Response {
                 },
                 Err(e) => mk(Status::Error, None, Some(e), false),
             }
+        }
+        "lock.sleep" => {
+            // KEYCODE_SLEEP (223) is idempotent — unlike POWER (26) it
+            // never wakes an already-sleeping device. Ends any curtain
+            // session: the device relocks, the curtain is moot.
+            *state.curtain_deadline_ms.lock().unwrap() = None;
+            match run_argv(&host_sh_argv("input keyevent 223"), 10).await {
+                Ok(_) => mk(Status::Ok, Some(serde_json::json!({"slept": true, "via": "commd"})), None, false),
+                Err(e) => mk(Status::Error, None, Some(e), false),
+            }
+        }
+        "curtain.hide" => {
+            // Remote dismiss ends the session: no auto-relock afterwards.
+            *state.curtain_deadline_ms.lock().unwrap() = None;
+            forward_to_app(state, cmd).await
         }
         _ => forward_to_app(state, cmd).await,
     }

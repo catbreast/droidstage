@@ -44,6 +44,27 @@ display, unlock PIN entry).
 | Linux Deploy / Droidspaces | yes | chroot/container | no | no | no |
 | Rungic | yes | desktop-oriented | no | desktop | partial |
 
+## Blackout curtain: AI unlocks, screen stays black
+
+When an agent unlocks the phone to work unattended, the physical
+screen should not sit there showing your desktop. `lock.unlock`
+therefore raises a **pure-black curtain** by default
+(`curtain: "auto"` — only when the call actually unlocked the
+device; if you are already using the phone it never interrupts,
+and `curtain: "off"` opts out for watched/debug sessions):
+
+- The curtain swallows all touches; to a bystander the phone looks
+  asleep. OLED panels draw ~no power showing black, and brightness
+  is pinned to minimum.
+- You dismiss it with a **custom corner-tap sequence** (3–8 taps on
+  the four corners, zero feedback, recordable in the app — change
+  the default `0,1,2,3`), or by sleeping the phone and unlocking
+  with fingerprint/face as usual, or remotely via `curtain.hide`.
+- Sessions are short-lived (default 20 min): on expiry commd
+  **relocks the device** instead of leaving the desktop exposed.
+- It is a privacy/anti-tamper veil, not a lock screen — see
+  [SECURITY.md](SECURITY.md) for the honest boundaries.
+
 ## Architecture
 
 ```

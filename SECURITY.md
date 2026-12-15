@@ -30,6 +30,24 @@ accordingly.
   PIN at runtime from app prefs and it never appears in command lines
   sent over the wire.
 
+## Blackout curtain boundaries
+
+`lock.unlock` raises a pure-black curtain by default so an
+unattended, agent-unlocked phone does not expose its desktop. It is
+a privacy / anti-tamper veil, **not** a lock screen:
+
+- The status bar and notification shade still draw above the
+  overlay. Hide sensitive notification content in system settings.
+- Force-stopping the app, rebooting, or ADB removes the curtain.
+- The device underneath is unlocked; the curtain does not replace
+  the system lock screen against physical/forensic access.
+- OLED panels draw ~no power showing black; LCD panels glow
+  faintly (brightness is pinned to minimum while curtained).
+- Curtain sessions expire (default 20 min) and commd then relocks
+  the device (`KEYCODE_SLEEP`) rather than exposing the desktop.
+  Dismissing the curtain yourself (tap sequence, fingerprint/face
+  re-unlock, or `curtain.hide`) cancels the auto-relock.
+
 ## Reporting
 
 This is a personal project extracted from a daily-driver setup. Open a
