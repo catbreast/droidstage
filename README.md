@@ -80,6 +80,14 @@ they hurt without it:
   phone unattended, the physical screen goes pure black (below)
   and relocks itself when the session ends.
 
+> **Who this is for:** primarily assistants in the Muse mould — an
+> AI agent with its own cloud VM / always-on sandbox that needs
+> hands on a real phone. The agent lives in the cloud (reasoning,
+> scheduling, memory); droidstage is its on-device body: the
+> container, daemon and shell app it drives over the commd
+> protocol. It is not a consumer app and has no UI to speak of —
+> if there is no agent on the other end, there is nothing to see.
+
 ## Blackout curtain: AI unlocks, screen stays black
 
 When an agent unlocks the phone to work unattended, the physical
