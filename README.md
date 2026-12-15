@@ -11,7 +11,7 @@ Android shell app for accessibility, notifications and virtual displays.**
 > Root is required. There is no non-root mode — see
 > [docs/compatibility.md](docs/compatibility.md).
 >
-> The shell app is a **62 KB APK with zero dependencies** (pure Java,
+> The shell app is a **70 KB APK with zero dependencies** (pure Java,
 > no Gradle); commd is a single static-ish Rust binary (~3 MB stripped).
 
 <p align="center">
@@ -43,6 +43,42 @@ display, unlock PIN entry).
 | Shizuku | no (shell uid) | no | no | no | partial |
 | Linux Deploy / Droidspaces | yes | chroot/container | no | no | no |
 | Rungic | yes | desktop-oriented | no | desktop | partial |
+
+## What it's actually for
+
+This stack exists because its owner works night shifts and sleeps
+through the day. The phone has to be a trustworthy unattended
+worker while its human is asleep — and still be a normal phone the
+moment he picks it up. The daily-driver uses, in order of how much
+they hurt without it:
+
+- **Notifications become alarms.** A work group chat announces
+  something time-critical at a random minute (in our case: the
+  canteen is serving, in a 25-minute window). A human asleep with
+  the phone on silent misses it. droidstage's notification listener
+  watches the group while the phone sleeps, matches the keyword,
+  and sets a real alarm for a few minutes later — the one sound
+  that is allowed to wake him. No cloud, no polling a server: the
+  listener, the matcher and the alarm all live on the phone.
+- **Scheduled chores run themselves.** Daily check-ins, coupon
+  grabs at fixed minutes, points tasks: an agent wakes the phone,
+  unlocks it behind a black curtain, does the taps on a virtual
+  display, relocks. The owner sees none of it.
+- **The real screen stays yours.** Automation happens on a virtual
+  display with an accessibility element tree, not by hijacking the
+  screen you're looking at. If you pick the phone up mid-task,
+  nothing fights you for it.
+- **It survives the OEM freezer.** ColorOS (and friends) freeze
+  background apps aggressively; naive automation dies silently at
+  3 a.m. The guard + thawkeeper keep the daemon and bridge alive,
+  and commd can thaw and relaunch the app on demand.
+- **A real Linux box in your pocket.** Debian 13 with apt, sshd,
+  cron, Python, OCR, coding agents — on the phone's own network,
+  reachable over Tailscale, with the phone's sensors and SIMs
+  one bridge call away.
+- **Unlocking doesn't mean exposing.** When an agent unlocks the
+  phone unattended, the physical screen goes pure black (below)
+  and relocks itself when the session ends.
 
 ## Blackout curtain: AI unlocks, screen stays black
 
