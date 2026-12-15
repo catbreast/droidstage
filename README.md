@@ -14,6 +14,14 @@ Android shell app for accessibility, notifications and virtual displays.**
 > The shell app is a **62 KB APK with zero dependencies** (pure Java,
 > no Gradle); commd is a single static-ish Rust binary (~3 MB stripped).
 
+<p align="center">
+  <img src="docs/demo.gif" width="300" alt="An agent driving the calculator on a virtual display: launch, tap 7, tap ×, tap 8, tap =, result 56 — the real screen is never touched">
+</p>
+
+*Above: an agent operating an app on a **virtual display** over the
+commd protocol — launch, taps, result. The phone's real screen stays
+free for its owner.*
+
 ## Why
 
 AI agents and automation keep needing a phone that can actually *do* things:
