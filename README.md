@@ -182,6 +182,35 @@ python3 examples/pcall.py shell '{"cmd": "id; uname -a"}'
 python3 examples/pcall.py status '{}'
 ```
 
+## Connecting your agent — no VPS needed
+
+Most people running a Muse-class assistant have exactly one
+always-on machine: the assistant's cloud VM. That is enough. The
+connection direction is the trick — **the agent dials out to the
+phone**, never the other way:
+
+1. The phone's container runs a full `tailscaled` and joins your
+   tailnet (e.g. as `phone-linux`). commd listens on the phone's
+   tailnet address (`tailnet_bind` in `commd.json`, e.g.
+   `100.x.y.z:18710`).
+2. The assistant's VM joins the same tailnet with its built-in
+   Tailscale client. That client is outbound-only — it cannot
+   accept inbound connections — but outbound is all this needs:
+   the agent opens a TCP connection to the phone's tailnet
+   address and speaks the commd protocol (token auth, JSON-lines).
+3. No VPS, no relay, no port forwarding, no public endpoint. The
+   phone works from any network (home Wi-Fi, mobile data) as long
+   as its container's `tailscaled` is up; the guard keeps it that
+   way.
+
+The optional relay path in commd exists for setups where the agent
+cannot join a tailnet at all. If you want the reverse direction —
+SSH *into* the assistant's VM, or an API endpoint on it — that is
+what projects like
+[dahjah/muse-vm-hacks](https://github.com/dahjah/muse-vm-hacks)
+add (full `tailscaled` in the VM); droidstage deliberately does
+not need it.
+
 ## Security
 
 This is a root remote-control stack. Treat the tokens like SSH keys:

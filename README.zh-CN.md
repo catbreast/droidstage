@@ -70,6 +70,28 @@ Agent 无人值守解锁干活时，物理屏不该把桌面裸露着。`lock.un
 按需解冻拉起；命令带 TTL + 幂等账本，重投不重复执行；破坏性文件操作
 走手机端审批。
 
+## 连接你的 agent——不需要 VPS
+
+大多数用 Muse 类助理的人，常驻机器只有一台：助理的云端 VM。
+这就够了，关键在连接方向——**agent 主动连手机**，永不反过来：
+
+1. 手机容器里跑完整 `tailscaled` 加入你的 tailnet（如
+   `phone-linux`），commd 监听手机的 tailnet 地址
+   （`commd.json` 的 `tailnet_bind`，如 `100.x.y.z:18710`）。
+2. 助理的 VM 用自带 Tailscale 客户端加入同一 tailnet。那个
+   客户端只能出站、不能接受入站——但这里要的正是出站：agent
+   主动 TCP 连到手机 tailnet 地址，说 commd 协议（token 鉴权、
+   JSON-lines）。
+3. 不要 VPS、不要中继、不要端口转发、不要公网端点。手机在
+   任何网络（家宽 Wi-Fi、移动数据）下都能用，只要容器里
+   `tailscaled` 活着，guard 会保它。
+
+commd 的可选 relay 路径是给 agent 完全进不了 tailnet 的场景
+留的。反方向的需求——SSH 进助理的 VM、或在 VM 上开 API
+端点——是 [dahjah/muse-vm-hacks](https://github.com/dahjah/muse-vm-hacks)
+那类项目做的事（给 VM 装完整 `tailscaled`）；droidstage
+故意不需要它。
+
 ## 安全
 
 这是 root 级远程控制栈，token 按 SSH 密钥保管。commd 拒绝占位/短 token
