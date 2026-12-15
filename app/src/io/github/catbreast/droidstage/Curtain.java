@@ -331,6 +331,8 @@ public class Curtain {
         }
         overlay = null;
         wm = null;
+        shownSince = 0;
+        expiresAt = 0;
         seqIndex = 0;
         failRounds = 0;
         cooldownUntil = 0;
