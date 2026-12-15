@@ -1,0 +1,9 @@
+{
+  "base": "",
+  "token": "CHANGE_ME_long_random_token",
+  "device": "my-phone",
+  "tailnet_bind": "100.64.0.2:18710",
+  "local_bind": "127.0.0.1:18711",
+  "local_token": "CHANGE_ME_another_long_random_token",
+  "outbox_dir": "outbox"
+}

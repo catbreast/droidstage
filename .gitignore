@@ -1,0 +1,17 @@
+# signing material and credentials: never commit
+*.keystore
+*.jks
+.ks-pass
+.env
+.env.*
+commd.json
+**/commd.json
+!commd/config.example.json
+
+# build outputs
+target/
+app/build/
+*.apk
+*.idsig
+__pycache__/
+*.log
