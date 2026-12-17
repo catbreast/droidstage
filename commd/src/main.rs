@@ -107,6 +107,23 @@ pub struct State {
     /// at which commd relocks if the curtain is still up. None = no session
     /// (owner dismissed it, curtain.hide was called, or never started).
     curtain_deadline_ms: Mutex<Option<i64>>,
+    /// 0.3.5: unified UI session (curtain + vscreen + was_locked) with
+    /// 5 min idle auto-cleanup and 15 min hard cap.
+    session: Mutex<SessionState>,
+}
+
+const SESSION_IDLE_MS: i64 = 5 * 60_000;
+const SESSION_MAX_MS: i64 = 15 * 60_000;
+
+#[derive(Default, Clone)]
+struct SessionState {
+    active: bool,
+    generation: u64,
+    was_locked: bool,
+    vscreen_up: bool,
+    curtain_up: bool,
+    started_ms: i64,
+    last_activity_ms: i64,
 }
 
 /// 0.3.2: cached vscreen frame for the chunked see protocol.
@@ -156,6 +173,7 @@ impl State {
             pending_approvals: Mutex::new(HashMap::new()),
             recent_approvals: Mutex::new(Vec::new()),
             curtain_deadline_ms: Mutex::new(None),
+            session: Mutex::new(SessionState::default()),
         }
     }
     fn semaphore(&self, group: &str) -> Arc<Semaphore> {
@@ -866,12 +884,90 @@ async fn curtain_session_start(state: &Arc<State>, ttl_min: i64) -> bool {
     true
 }
 
+async fn is_device_locked() -> bool {
+    match run_argv(&host_sh_argv("dumpsys trust 2>/dev/null | grep -q 'deviceLocked=0' && echo 0 || echo 1"), 5).await {
+        Ok((_, out, _)) => out.trim() != "0",
+        Err(_) => false,
+    }
+}
+
+fn session_mark(state: &Arc<State>, vscreen: Option<bool>, curtain: Option<bool>, was_locked: Option<bool>) {
+    let now = now_ms();
+    let spawn_gen = {
+        let mut s = state.session.lock().unwrap();
+        let was_active = s.active;
+        if !was_active {
+            s.active = true;
+            s.generation = s.generation.wrapping_add(1);
+            s.started_ms = now;
+            s.was_locked = was_locked.unwrap_or(false);
+        } else if let Some(true) = was_locked {
+            s.was_locked = true;
+        }
+        s.last_activity_ms = now;
+        if let Some(v) = vscreen { s.vscreen_up = v; }
+        if let Some(c) = curtain { s.curtain_up = c; }
+        if !was_active { Some(s.generation) } else { None }
+    };
+    if let Some(gen_id) = spawn_gen {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                let expired = {
+                    let s = st.session.lock().unwrap();
+                    if !s.active || s.generation != gen_id { return; }
+                    let now = now_ms();
+                    (now - s.last_activity_ms >= SESSION_IDLE_MS)
+                        || (now - s.started_ms >= SESSION_MAX_MS)
+                };
+                if expired {
+                    let _ = run_session_cleanup(&st).await;
+                    return;
+                }
+            }
+        });
+    }
+}
+
+fn session_touch(state: &State) {
+    let mut s = state.session.lock().unwrap();
+    if s.active { s.last_activity_ms = now_ms(); }
+}
+
+async fn run_session_cleanup(state: &Arc<State>) -> serde_json::Value {
+    let snap = {
+        let mut s = state.session.lock().unwrap();
+        let old = s.clone();
+        s.active = false; s.was_locked = false; s.vscreen_up = false; s.curtain_up = false;
+        s.started_ms = 0; s.last_activity_ms = 0;
+        old
+    };
+    *state.curtain_deadline_ms.lock().unwrap() = None;
+    *state.frame_cache.lock().unwrap() = None;
+    *state.display_id.lock().unwrap() = None;
+    let hide_resp = forward_to_app(state, &app_cmd("curtain.hide", serde_json::json!({}))).await;
+    let close_resp = forward_to_app(state, &app_cmd("vscreen.close", serde_json::json!({}))).await;
+    let slept = if snap.was_locked {
+        run_argv(&host_sh_argv("input keyevent 223"), 10).await.is_ok()
+    } else { false };
+    serde_json::json!({
+        "cleaned": true, "had_session": snap.active,
+        "curtain_hidden": hide_resp.status == Status::Ok,
+        "vscreen_closed": close_resp.status == Status::Ok,
+        "was_locked": snap.was_locked, "slept": slept, "via": "commd"
+    })
+}
+
 async fn exec_tool(state: &Arc<State>, cmd: &Command) -> Response {
     let start = now_ms();
     // 0.3.2: count every executed tool (ledger replays don't reach here).
     {
         let mut counts = state.tool_counts.lock().unwrap();
         *counts.entry(cmd.tool.clone()).or_insert(0) += 1;
+    }
+    if !matches!(cmd.tool.as_str(), "session.cleanup" | "lock.sleep") {
+        session_touch(state);
     }
     let args = &cmd.args;
     let mk = |status: Status, result: Option<serde_json::Value>, error: Option<String>, truncated: bool| Response {
@@ -1338,7 +1434,9 @@ async fn exec_tool(state: &Arc<State>, cmd: &Command) -> Response {
                 Ok((_rc, out, _err)) => match unlock_outcome(&out) {
                     UnlockOutcome::Already => {
                         let curtain = if curtain_mode == "always" {
-                            curtain_session_start(state, curtain_ttl).await
+                            let ok = curtain_session_start(state, curtain_ttl).await;
+                            if ok { session_mark(state, None, Some(true), Some(false)); }
+                            ok
                         } else { false };
                         mk(Status::Ok, Some(serde_json::json!({"unlocked": false, "already": true, "curtain": curtain, "via": "commd"})), None, false)
                     }
@@ -1346,6 +1444,7 @@ async fn exec_tool(state: &Arc<State>, cmd: &Command) -> Response {
                         let curtain = if curtain_mode != "off" {
                             curtain_session_start(state, curtain_ttl).await
                         } else { false };
+                        session_mark(state, None, Some(curtain), Some(true));
                         mk(Status::Ok, Some(serde_json::json!({"unlocked": true, "curtain": curtain, "via": "commd"})), None, false)
                     }
                     UnlockOutcome::StillLocked => mk(Status::Ok, Some(serde_json::json!({"unlocked": false, "via": "commd"})), None, false),
@@ -1361,17 +1460,60 @@ async fn exec_tool(state: &Arc<State>, cmd: &Command) -> Response {
             // never wakes an already-sleeping device. Hide the curtain
             // first: sleeping alone leaves the overlay up, so the owner
             // wakes to a black screen and must dismiss it by hand.
-            *state.curtain_deadline_ms.lock().unwrap() = None;
-            let _ = forward_to_app(state, &app_cmd("curtain.hide", serde_json::json!({}))).await;
+            let _ = run_session_cleanup(state).await;
             match run_argv(&host_sh_argv("input keyevent 223"), 10).await {
                 Ok(_) => mk(Status::Ok, Some(serde_json::json!({"slept": true, "via": "commd"})), None, false),
                 Err(e) => mk(Status::Error, None, Some(e), false),
             }
         }
+        "curtain.show" => {
+            let need_probe = !state.session.lock().unwrap().active;
+            let locked = if need_probe { Some(is_device_locked().await) } else { None };
+            let resp = forward_to_app(state, cmd).await;
+            if resp.status == Status::Ok { session_mark(state, None, Some(true), locked); }
+            resp
+        }
         "curtain.hide" => {
-            // Remote dismiss ends the session: no auto-relock afterwards.
             *state.curtain_deadline_ms.lock().unwrap() = None;
+            {
+                let mut s = state.session.lock().unwrap();
+                s.curtain_up = false;
+                if !s.vscreen_up && !s.was_locked { s.active = false; }
+            }
             forward_to_app(state, cmd).await
+        }
+        "vscreen.create" => {
+            let need_probe = !state.session.lock().unwrap().active;
+            let locked = if need_probe { Some(is_device_locked().await) } else { None };
+            let resp = forward_to_app(state, cmd).await;
+            if resp.status == Status::Ok { session_mark(state, Some(true), None, locked); }
+            resp
+        }
+        "vscreen.close" => {
+            *state.frame_cache.lock().unwrap() = None;
+            *state.display_id.lock().unwrap() = None;
+            {
+                let mut s = state.session.lock().unwrap();
+                s.vscreen_up = false;
+                if !s.curtain_up && !s.was_locked { s.active = false; }
+            }
+            forward_to_app(state, cmd).await
+        }
+        "session.cleanup" => {
+            let res = run_session_cleanup(state).await;
+            mk(Status::Ok, Some(res), None, false)
+        }
+        "session.status" => {
+            let s = state.session.lock().unwrap().clone();
+            let now = now_ms();
+            mk(Status::Ok, Some(serde_json::json!({
+                "active": s.active, "was_locked": s.was_locked,
+                "vscreen_up": s.vscreen_up, "curtain_up": s.curtain_up,
+                "idle_ms": if s.active { (now - s.last_activity_ms).max(0) } else { 0 },
+                "elapsed_ms": if s.active { (now - s.started_ms).max(0) } else { 0 },
+                "idle_limit_ms": SESSION_IDLE_MS, "max_limit_ms": SESSION_MAX_MS,
+                "via": "commd"
+            })), None, false)
         }
         _ => forward_to_app(state, cmd).await,
     }

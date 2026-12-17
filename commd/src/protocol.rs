@@ -58,11 +58,13 @@ impl Command {
         match self.tool.as_str() {
             "ping" | "status" | "linux.status" | "shell.check" | "privilege.status"
             | "curtain.status" | "vscreen.status" | "a11y.status" | "locktask.status"
-            | "approvals.status" | "approvals.list" | "jobs.list" => "sys_urgent",
+            | "approvals.status" | "approvals.list" | "jobs.list"
+            | "session.status" => "sys_urgent",
             "shell" | "linux.exec" | "lock.unlock" => "shell_shared",
             "browser.batch" | "browser.open" | "android.install" => "app_long",
             "vscreen.tap" | "vscreen.swipe" | "vscreen.key" | "vscreen.launch"
-            | "vscreen.create" | "vscreen.close" | "a11y.tap" | "a11y.type"
+            | "vscreen.create" | "vscreen.close" | "session.cleanup"
+            | "a11y.tap" | "a11y.type"
             | "a11y.scroll" | "a11y.back" | "a11y.home" | "browser.click"
             | "browser.type" => "ui_exclusive",
             _ => "app_general",
